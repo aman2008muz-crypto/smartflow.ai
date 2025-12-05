@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>SmartFlow AI — Demo</title>
+
+  <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+
+  <style>
+    :root{--bg1:#0f2027;--bg2:#2c5364;--accent:#00d4ff}
+    body{margin:0;font-family:"Poppins",sans-serif;background:linear-gradient(135deg,var(--bg1),var(--bg2));color:#fff;min-height:100vh}
+    .navbar{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:rgba(255,255,255,0.06);backdrop-filter:blur(6px)}
+    .brand{display:flex;align-items:center;gap:14px}
+    .brand img{height:44px}
+    .brand h1{font-size:20px;margin:0}
+    .container{max-width:1100px;margin:22px auto;padding:10px}
+    .grid{display:grid;grid-template-columns:1fr 420px;gap:18px}
+    @media(max-width:900px){.grid{grid-template-columns:1fr;}}
+    .card{background:rgba(255,255,255,0.08);padding:16px;border-radius:14px;box-shadow:0 8px 25px rgba(0,0,0,0.35)}
+    .card h3{margin:0 0 8px 0;font-size:18px}
+    button{background:linear-gradient(90deg,var(--accent),#007bff);border:none;color:#fff;padding:10px 14px;border-radius:10px;font-weight:600;cursor:pointer}
+    button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.12)}
+    #map{height:420px;border-radius:12px}
+    .controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+    .output{background:rgba(255,255,255,0.06);padding:10px;border-radius:8px;margin-top:12px;color:#e8f6ff}
+    .rec{padding:10px;border-radius:8px;margin-top:8px;background:rgba(0,0,0,0.15);border-left:5px solid var(--accent)}
+    .small{font-size:13px;color:#cfefff}
+    .metrics{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+    .metric{background:rgba(255,255,255,0.04);padding:8px;border-radius:8px;font-weight:600}
+    .toggle{display:flex;align-items:center;gap:8px}
+    .toast{position:fixed;right:16px;bottom:16px;background:#111;padding:10px 14px;border-radius:8px;color:#fff;box-shadow:0 8px 30px rgba(0,0,0,0.5)}
+  </style>
+</head>
+<body>
+
+  <div class="navbar">
+    <div class="brand">
+      <img src="logo.svg" alt="logo">
+      <div>
+        <h1>SmartFlow AI</h1>
+        <div class="small">Intelligent Traffic Optimization — Demo</div>
+      </div>
+    </div>
+    <div class="small">Demo Mode • Localhost</div>
+  </div>
+
+  <div class="container">
+    <div class="grid">
+
+      <!-- LEFT: MAP + ACTIONS -->
+      <div>
+        <div class="card">
+          <h3>Map & Live Traffic</h3>
+          <div style="display:flex;gap:10px;align-items:center;">
+            <div class="toggle">
+              <label class="small">Live traffic</label>
+              <button id="liveToggle" class="ghost" onclick="toggleLive()">Start</button>
+            </div>
+            <div style="flex:1"></div>
+            <button onclick="optimize()">Optimize Signals</button>
+          </div>
+
+          <div id="map" style="margin-top:12px"></div>
+
+          <div class="metrics" id="metrics">
+            <div class="metric" id="metric-last">Last: —</div>
+            <div class="metric" id="metric-top">Top congest: —</div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h3>Quick Actions</h3>
+          <div class="controls">
+            <button onclick="getUserLocation()">Get My Location & Route</button>
+            <button onclick="simulateAmbulance()">Simulate Ambulance</button>
+            <button onclick="findParking()">Find Parking</button>
+          </div>
+
+          <div id="routeBox" class="output">No route yet.</div>
+        </div>
+      </div>
+
+      <!-- RIGHT: Recommendations & Info -->
+      <div>
+        <div class="card">
+          <h3>AI Recommendations</h3>
+          <div id="optOut" class="output">No optimization run yet.</div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h3>Parking & Incidents</h3>
+          <div id="parkOut" class="output">No parking query yet.</div>
+        </div>
+
+        <div class="card" style="margin-top:12px">
+          <h3>Demo Controls</h3>
+          <div class="small">Use these controls during your pitch to demonstrate features.</div>
+          <div style="margin-top:10px" class="controls">
+            <button onclick="toast('Use "Simulate Ambulance" to demo emergency preemption')">Help</button>
+            <button onclick="stopAll()">Reset Map</button>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+<script>
+/* ---- Toast helper ---- */
+function toast(msg, t=2500){
+  const el = document.createElement('div'); el.className='toast'; el.innerText = msg;
+  document.body.appendChild(el);
+  setTimeout(()=> el.remove(), t);
+}
+
+/* ---- Leaflet map init ---- */
+var map = L.map('map').setView([28.5676, 77.3215], 12);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(map);
+
+var trafficLayers = {}; // id -> circle
+var userMarker = null, interMarker = null, routeLine = null;
+var liveRunning = false, liveInterval = null;
+
+/* fetch & draw traffic (called repeatedly) */
+async function fetchTrafficOnce(){
+  try{
+    const res = await fetch("/api/traffic");
+    const json = await res.json();
+    const data = json.data;
+    // update metrics
+    document.getElementById('metric-last').innerText = 'Last update: ' + new Date(json.timestamp).toLocaleTimeString();
+    let top = data.reduce((a,b)=> a.congestion_pct > b.congestion_pct ? a : b);
+    document.getElementById('metric-top').innerText = `Top congest: ${top.name} (${top.congestion_pct}%)`;
+
+    data.forEach(s => {
+      const latlng = [s.lat, s.lon];
+      const color = s.congestion_pct>70 ? 'red' : s.congestion_pct>45 ? 'orange' : 'green';
+      const radius = 40 + s.congestion_pct*3; // visual
+      if(trafficLayers[s.id]){
+        // animate by changing radius & style
+        trafficLayers[s.id].setStyle({color: color, fillColor: color, fillOpacity:0.35});
+        trafficLayers[s.id].setRadius(radius);
+      } else {
+        trafficLayers[s.id] = L.circle(latlng, {radius: radius, color: color, fillColor: color, fillOpacity:0.35}).addTo(map);
+        trafficLayers[s.id].bindPopup(`${s.name}\nTraffic: ${s.traffic_count}\nCongestion: ${s.congestion_pct}%`);
+      }
+    });
+  }catch(e){
+    console.error("traffic err", e);
+  }
+}
+
+/* Toggle live traffic */
+function toggleLive(){
+  const btn = document.getElementById('liveToggle');
+  if(!liveRunning){
+    liveRunning = true; btn.innerText='Stop'; btn.classList.remove('ghost');
+    fetchTrafficOnce(); // immediate
+    liveInterval = setInterval(fetchTrafficOnce, 5000);
+    toast('Live traffic ON');
+  } else {
+    liveRunning = false; btn.innerText='Start'; btn.classList.add('ghost');
+    clearInterval(liveInterval);
+    toast('Live traffic OFF');
+  }
+}
+
+/* Optimize signals */
+async function optimize(){
+  const out = document.getElementById('optOut');
+  out.innerText = 'Running optimization…';
+  try{
+    const res = await fetch("/api/optimize", {method:'POST'});
+    const j = await res.json();
+    out.innerHTML = `<b>Prediction:</b> ${j.prediction}<br>`;
+    j.recommendations.forEach(r=>{
+      out.innerHTML += `<div class="rec"><b>${r.intersection}:</b> ${r.action} (${r.prediction}%)</div>`;
+    });
+    toast('Optimization returned');
+  }catch(e){
+    out.innerText = 'Optimize error';
+    toast('Optimize failed');
+  }
+}
+
+/* Get user location and route display */
+function getUserLocation(){
+  const routeBox = document.getElementById('routeBox');
+  if(!navigator.geolocation){ routeBox.innerText = 'Geolocation not supported'; return; }
+  routeBox.innerText = 'Requesting location… allow the browser popup';
+  navigator.geolocation.getCurrentPosition(async function(pos){
+    const lat = pos.coords.latitude, lon = pos.coords.longitude;
+    routeBox.innerText = 'Location found. Calculating nearest intersection…';
+    try{
+      const res = await fetch('/api/route', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({lat:lat, lon:lon})
+      });
+      const j = await res.json();
+      routeBox.innerHTML = `<b>Nearest:</b> ${j.nearest}<br><b>Distance:</b> ${j.distance} m<br><b>Suggestion:</b> ${j.suggestion}`;
+      // map visuals
+      if(userMarker) map.removeLayer(userMarker);
+      if(interMarker) map.removeLayer(interMarker);
+      if(routeLine) map.removeLayer(routeLine);
+      userMarker = L.marker([lat, lon]).addTo(map).bindPopup("You are here").openPopup();
+      interMarker = L.marker([j.inter_lat, j.inter_lon]).addTo(map).bindPopup(j.nearest);
+      routeLine = L.polyline([[lat, lon], [j.inter_lat, j.inter_lon]], {color:'cyan', weight:4}).addTo(map);
+      map.fitBounds(routeLine.getBounds(), {padding:[40,40]});
+      toast('Route ready');
+    }catch(e){
+      routeBox.innerText = 'Route error';
+      toast('Route failed');
+    }
+  }, function(err){
+    routeBox.innerText = 'Permission denied or error';
+    toast('Please allow location');
+  }, {enableHighAccuracy:true, timeout:10000});
+}
+
+/* Simulate ambulance: post to /api/preempt */
+function simulateAmbulance(){
+  if(!navigator.geolocation){ toast('Allow location'); return;}
+  navigator.geolocation.getCurrentPosition(async function(pos){
+    const lat = pos.coords.latitude, lon = pos.coords.longitude;
+    // we use a fixed destination for demo (Sector 1)
+    const dest = {lat:28.5846, lon:77.3155};
+    toast('Simulating ambulance route...');
+    try{
+      const res = await fetch('/api/preempt', {
+        method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({vehicle_id:'AMB-001', lat:lat, lon:lon, destination: dest})
+      });
+      const j = await res.json();
+      // show selections & map
+      document.getElementById('routeBox').innerHTML = `<b>Ambulance ETA (est.):</b> ${j.eta_minutes} min<br><b>Intersections:</b><br>`;
+      // clear old layers
+      if(userMarker) map.removeLayer(userMarker); if(routeLine) map.removeLayer(routeLine);
+      userMarker = L.marker([lat, lon]).addTo(map).bindPopup("Ambulance start").openPopup();
+      let points = [[lat, lon]];
+      j.route.forEach(r=>{
+        document.getElementById('routeBox').innerHTML += `<div class="rec">${r.intersection} — ${r.action} (dist ${r.perp_dist_m}m)</div>`;
+        const m = L.circle([r.lat, r.lon], {radius:80, color:'magenta', fillColor:'magenta', fillOpacity:0.4}).addTo(map);
+        points.push([r.lat, r.lon]);
+      });
+      points.push([dest.lat, dest.lon]);
+      routeLine = L.polyline(points, {color:'magenta', weight:4, dashArray:'6 6'}).addTo(map);
+      map.fitBounds(routeLine.getBounds(), {padding:[40,40]});
+      toast('Ambulance preemption planned');
+    }catch(e){
+      toast('Ambulance simulation failed');
+    }
+  }, ()=> toast('Allow location to simulate ambulance'), {enableHighAccuracy:true, timeout:10000});
+}
+
+/* Find parking */
+async function findParking(){
+  if(!navigator.geolocation){ toast('Allow location'); return; }
+  navigator.geolocation.getCurrentPosition(async function(pos){
+    try{
+      const res = await fetch(`/api/parking?lat=${pos.coords.latitude}&lon=${pos.coords.longitude}`);
+      const j = await res.json();
+      const out = document.getElementById('parkOut');
+      out.innerHTML = '<b>Nearest parking lots:</b><br>';
+      j.lots.forEach(l=>{
+        out.innerHTML += `<div class="rec">${l.name} — ${l.available_slots} free — ${l.walk_mins} min (dist ${l.distance_m} m)</div>`;
+        // add map markers briefly
+        L.marker([l.lat, l.lon]).addTo(map).bindPopup(`${l.name} — ${l.available_slots} slots`);
+      });
+      toast('Parking results shown');
+    }catch(e){
+      toast('Parking lookup failed');
+    }
+  }, ()=> toast('Allow location to find parking'));
+}
+
+/* reset map */
+function stopAll(){
+  if(userMarker) { map.removeLayer(userMarker); userMarker=null; }
+  if(interMarker) { map.removeLayer(interMarker); interMarker=null; }
+  if(routeLine) { map.removeLayer(routeLine); routeLine=null; }
+  Object.values(trafficLayers).forEach(c=>map.removeLayer(c));
+  trafficLayers = {};
+  document.getElementById('optOut').innerText = 'No optimization run yet.';
+  document.getElementById('routeBox').innerText = 'No route yet.';
+  document.getElementById('parkOut').innerText = 'No parking query yet.';
+  toast('Map reset');
+}
+</script>
+
+</body>
+</html>
